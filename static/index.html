@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stock Screener — Nifty 500 / S&amp;P 500 Real-Time Dashboard</title>
+  <meta name="description" content="Real-time stock screener for NSE Nifty 500 and NYSE S&P 500. Filters by P/E ratio, volume spike, and RSI to surface the best momentum opportunities." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body data-theme="dark">
+
+  <!-- ═══════════════════════════════════ TOP BAR ═══════════════════════════════════ -->
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-icon">📈</span>
+      <span class="brand-name">StockScreener</span>
+      <span class="brand-badge">LIVE</span>
+    </div>
+
+    <div class="topbar-status">
+      <div id="status-indicator" class="status-dot idle"></div>
+      <span id="status-text" class="status-text">Connecting…</span>
+      <span id="last-updated" class="last-updated"></span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="theme-toggle" class="btn-icon" title="Toggle Theme" aria-label="Toggle dark/light theme">
+        <span class="theme-icon">☀️</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ═══════════════════════════════════ MAIN LAYOUT ═══════════════════════════════════ -->
+  <main class="layout">
+
+    <!-- ───────────── SIDEBAR: Controls ───────────── -->
+    <aside class="sidebar" id="sidebar">
+      <section class="control-group">
+        <h2 class="control-section-title">Market</h2>
+        <div class="market-selector">
+          <button id="btn-nse" class="market-btn active" data-market="NSE" aria-pressed="true">
+            <span class="market-flag">🇮🇳</span>
+            <span class="market-label">
+              <span class="market-name">NSE India</span>
+              <span class="market-sub">Nifty 500</span>
+            </span>
+          </button>
+          <button id="btn-nyse" class="market-btn" data-market="NYSE" aria-pressed="false">
+            <span class="market-flag">🇺🇸</span>
+            <span class="market-label">
+              <span class="market-name">NYSE / US</span>
+              <span class="market-sub">S&amp;P 500</span>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <section class="control-group">
+        <h2 class="control-section-title">Filters</h2>
+
+        <div class="filter-item">
+          <div class="filter-header">
+            <label for="pe-slider" class="filter-label">Max P/E Ratio</label>
+            <span id="pe-value" class="filter-value">20</span>
+          </div>
+          <input id="pe-slider" type="range" min="1" max="100" step="1" value="20" class="slider slider-pe" aria-label="Maximum P/E ratio" />
+          <div class="slider-ticks">
+            <span>1</span><span>25</span><span>50</span><span>75</span><span>100</span>
+          </div>
+        </div>
+
+        <div class="filter-item">
+          <div class="filter-header">
+            <label for="vol-slider" class="filter-label">Min Volume Ratio</label>
+            <span id="vol-value" class="filter-value">2.0×</span>
+          </div>
+          <input id="vol-slider" type="range" min="1.0" max="10.0" step="0.1" value="2.0" class="slider slider-vol" aria-label="Minimum volume ratio" />
+          <div class="slider-ticks">
+            <span>1×</span><span>3×</span><span>5×</span><span>7×</span><span>10×</span>
+          </div>
+        </div>
+
+        <div class="filter-item">
+          <div class="filter-header">
+            <label for="rsi-slider" class="filter-label">Min RSI</label>
+            <span id="rsi-value" class="filter-value">50</span>
+          </div>
+          <input id="rsi-slider" type="range" min="1" max="99" step="1" value="50" class="slider slider-rsi" aria-label="Minimum RSI value" />
+          <div class="slider-ticks">
+            <span>1</span><span>25</span><span>50</span><span>75</span><span>99</span>
+          </div>
+        </div>
+
+        <button id="apply-filters" class="btn-apply">
+          <span>Apply Filters</span>
+          <span class="btn-icon-right">→</span>
+        </button>
+      </section>
+
+      <section class="control-group">
+        <h2 class="control-section-title">Sort By</h2>
+        <div class="sort-controls">
+          <select id="sort-select" class="sort-select" aria-label="Sort column">
+            <option value="volume_ratio">Volume Ratio</option>
+            <option value="rsi">RSI</option>
+            <option value="pe_ratio">P/E Ratio</option>
+            <option value="day_change_pct">Day Change %</option>
+            <option value="market_cap">Market Cap</option>
+            <option value="price">Price</option>
+          </select>
+          <button id="sort-order-btn" class="sort-order-btn" data-order="desc" aria-label="Sort order">
+            <span class="sort-icon">↓</span>
+            <span class="sort-label">DESC</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="control-group stats-panel">
+        <h2 class="control-section-title">Scan Stats</h2>
+        <div class="stat-grid">
+          <div class="stat-item">
+            <span class="stat-number" id="stat-universe">—</span>
+            <span class="stat-label">Universe</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-number" id="stat-scanned">—</span>
+            <span class="stat-label">Scanned</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-number" id="stat-passed">—</span>
+            <span class="stat-label">Passed</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-number" id="stat-shown">—</span>
+            <span class="stat-label">Shown</span>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ───────────── MAIN CONTENT ───────────── -->
+    <div class="content">
+
+      <!-- Progress bar -->
+      <div class="progress-container" id="progress-container">
+        <div class="progress-info">
+          <span id="progress-label">Initialising scan…</span>
+          <span id="progress-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-bar" id="progress-bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+        </div>
+      </div>
+
+      <!-- Results table -->
+      <div class="table-wrapper">
+        <div class="table-header-row">
+          <h1 class="table-title">
+            <span id="market-label-display">Nifty 500</span> — Top Stocks
+          </h1>
+          <span class="results-count" id="results-count">0 results</span>
+        </div>
+
+        <div class="table-scroll">
+          <table id="results-table" class="results-table" aria-label="Stock screener results">
+            <thead>
+              <tr>
+                <th class="col-rank">#</th>
+                <th class="col-ticker">Ticker</th>
+                <th class="col-price">Price</th>
+                <th class="col-change" title="Day Change %">Change</th>
+                <th class="col-pe" title="P/E Ratio (Trailing)">P/E</th>
+                <th class="col-vol" title="Volume / 20-day average volume">Vol Ratio</th>
+                <th class="col-rsi" title="RSI (14-day)">RSI</th>
+                <th class="col-mktcap" title="Market Capitalisation">Mkt Cap</th>
+                <th class="col-52h" title="52-week High">52W High</th>
+                <th class="col-52l" title="52-week Low">52W Low</th>
+                <th class="col-sector">Sector</th>
+              </tr>
+            </thead>
+            <tbody id="results-body">
+              <!-- Populated by app.js -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Empty state -->
+        <div class="empty-state" id="empty-state" hidden>
+          <div class="empty-icon">🔍</div>
+          <p class="empty-title">No stocks match your filters</p>
+          <p class="empty-sub">Try relaxing the P/E, Volume Ratio, or RSI thresholds.</p>
+        </div>
+
+        <!-- Loading skeleton (shown before first result) -->
+        <div class="skeleton-wrapper" id="skeleton-wrapper">
+          <div class="skeleton-row" aria-hidden="true"><div class="skeleton"></div></div>
+          <div class="skeleton-row" aria-hidden="true"><div class="skeleton"></div></div>
+          <div class="skeleton-row" aria-hidden="true"><div class="skeleton"></div></div>
+          <div class="skeleton-row" aria-hidden="true"><div class="skeleton"></div></div>
+          <div class="skeleton-row" aria-hidden="true"><div class="skeleton"></div></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ═══════════════════════════════════ TOAST ═══════════════════════════════════ -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
