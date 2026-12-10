@@ -128,7 +128,27 @@ async def root():
     index_path = DIST_DIR / "index.html"
     if not index_path.exists():
         return {"error": "Frontend build not found. Run 'npm run build' in frontend directory."}
-    return FileResponse(str(index_path))
+    return FileResponse(
+        str(index_path),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/favicon.svg")
+@app.get("/favicon.ico")
+async def favicon():
+    path = DIST_DIR / "favicon.svg"
+    if path.exists():
+        return FileResponse(str(path), media_type="image/svg+xml")
+    return {"error": "Not found"}
+
+
+@app.get("/icons.svg")
+async def icons():
+    path = DIST_DIR / "icons.svg"
+    if path.exists():
+        return FileResponse(str(path), media_type="image/svg+xml")
+    return {"error": "Not found"}
 
 
 # ---------------------------------------------------------------------------
@@ -140,140 +160,119 @@ async def websocket_endpoint(ws: WebSocket):
     await manager.connect(ws)
 
     filters = dict(DEFAULT_FILTERS)
+    raw_by_ticker: dict[str, dict] = {}
+    active_market: str = filters["market"]
+    total_universe: int = 0
+    total_scanned: int = 0
+    scan_status: str = "idle"
     scan_task: asyncio.Task | None = None
 
-    async def run_scan():
-        """Execute a full scan and push results over the WebSocket."""
-        nonlocal filters
-
-        market = filters.get("market", "NSE")
-        try:
-            if market == "NSE":
-                tickers = get_nifty500_tickers()
-            else:
-                tickers = get_sp500_tickers()
-        except Exception as exc:
-            logger.error("Failed to load ticker universe: %s", exc)
-            await manager.send(ws, {"status": "error", "message": str(exc)})
-            return
-
-        total = len(tickers)
-        logger.info("Starting scan: %s — %d tickers", market, total)
-
-        # Accumulated raw results across batches
-        all_raw: list[dict] = []
-
-        # Progress callback (called from executor thread → schedule coroutine)
-        _loop = asyncio.get_event_loop()
-
-        def on_progress(fraction: float, scanned: int, total_t: int):
-            filtered = apply_filters(
-                all_raw,
-                pe_max=filters["pe_max"],
-                volume_min=filters["volume_min"],
-                rsi_min=filters["rsi_min"],
-            )
-            ranked = rank_stocks(
-                filtered,
-                sort_by=filters["sort_by"],
-                sort_order=filters["sort_order"],
-            )
-            payload = {
-                "status": "scanning",
-                "progress": round(fraction, 3),
-                "total_scanned": scanned,
-                "total_universe": total_t,
-                "market": market,
-                "results": ranked,
-            }
-            asyncio.run_coroutine_threadsafe(
-                manager.send(ws, payload), _loop
-            )
-
-        # Send initial scanning status
-        await manager.send(ws, {
-            "status": "scanning",
-            "progress": 0.0,
-            "total_scanned": 0,
-            "total_universe": total,
-            "market": market,
-            "results": [],
-        })
-
-        # Stream batches
-        try:
-            async for batch in scan_universe(tickers, filters, on_progress):
-                all_raw.extend(batch)
-
-                filtered = apply_filters(
-                    all_raw,
-                    pe_max=filters["pe_max"],
-                    volume_min=filters["volume_min"],
-                    rsi_min=filters["rsi_min"],
-                )
-                ranked = rank_stocks(
-                    filtered,
-                    sort_by=filters["sort_by"],
-                    sort_order=filters["sort_order"],
-                )
-                fraction = min(len(all_raw) / total, 1.0)
-                await manager.send(ws, {
-                    "status": "scanning",
-                    "progress": round(fraction, 3),
-                    "total_scanned": len(all_raw),
-                    "total_universe": total,
-                    "market": market,
-                    "results": ranked,
-                })
-
-        except asyncio.CancelledError:
-            logger.info("Scan cancelled")
-            return
-        except Exception as exc:
-            logger.error("Scan error: %s", exc, exc_info=True)
-            await manager.send(ws, {"status": "error", "message": str(exc)})
-            return
-
-        # Final result push
+    def build_ranked_results() -> list[dict]:
+        all_raw = list(raw_by_ticker.values())
         filtered = apply_filters(
             all_raw,
             pe_max=filters["pe_max"],
             volume_min=filters["volume_min"],
             rsi_min=filters["rsi_min"],
         )
-        ranked = rank_stocks(
+        return rank_stocks(
             filtered,
             sort_by=filters["sort_by"],
             sort_order=filters["sort_order"],
         )
+
+    async def send_current_snapshot():
+        progress = round(min(total_scanned / total_universe, 1.0), 3) if total_universe else 0.0
+        await manager.send(ws, {
+            "status": scan_status,
+            "progress": progress,
+            "total_scanned": total_scanned,
+            "total_universe": total_universe,
+            "market": active_market,
+            "results": build_ranked_results(),
+        })
+
+    async def run_scan(clear_existing: bool = True):
+        """Execute a full scan and push results over the WebSocket."""
+        nonlocal total_universe, total_scanned, scan_status
+
+        market = filters.get("market", "NSE")
+        if clear_existing:
+            raw_by_ticker.clear()
+
+        try:
+            if market == "NSE":
+                tickers = await asyncio.to_thread(get_nifty500_tickers)
+            else:
+                tickers = await asyncio.to_thread(get_sp500_tickers)
+        except Exception as exc:
+            logger.error("Failed to load ticker universe: %s", exc)
+            scan_status = "error"
+            await manager.send(ws, {"status": "error", "message": str(exc)})
+            return
+
+        total_universe = len(tickers)
+        total_scanned = 0
+        scan_status = "scanning"
+        logger.info("Starting scan: %s — %d tickers", market, total_universe)
+
+        # Send initial scanning status
+        await send_current_snapshot()
+
+        # Stream batches
+        try:
+            async for batch, scanned in scan_universe(tickers, filters):
+                if ws not in manager.active:
+                    return
+                for item in batch:
+                    raw_by_ticker[item["ticker"]] = item
+                total_scanned = scanned
+                scan_status = "scanning"
+                await send_current_snapshot()
+
+        except asyncio.CancelledError:
+            logger.info("Scan cancelled")
+            return
+        except Exception as exc:
+            logger.error("Scan error: %s", exc, exc_info=True)
+            scan_status = "error"
+            await manager.send(ws, {"status": "error", "message": str(exc)})
+            return
+
+        scan_status = "done"
+        total_scanned = total_universe
+        ranked = build_ranked_results()
         await manager.send(ws, {
             "status": "done",
             "progress": 1.0,
-            "total_scanned": len(all_raw),
-            "total_universe": total,
+            "total_scanned": total_scanned,
+            "total_universe": total_universe,
             "market": market,
             "results": ranked,
         })
         logger.info(
-            "Scan done: %d total, %d passed filters, top %d ranked",
-            len(all_raw), len(filtered), len(ranked),
+            "Scan done: %d usable tickers, top %d ranked",
+            len(raw_by_ticker), len(ranked),
         )
 
     # Start initial scan
-    scan_task = asyncio.create_task(run_scan())
+    scan_task = asyncio.create_task(run_scan(clear_existing=True))
 
-    # Schedule periodic rescan every REFRESH_INTERVAL seconds
+    # Schedule periodic rescan AFTER the current scan finishes + REFRESH_INTERVAL
     async def periodic_rescan():
+        nonlocal scan_task
         while True:
-            await asyncio.sleep(REFRESH_INTERVAL)
-            nonlocal scan_task
             if scan_task and not scan_task.done():
-                scan_task.cancel()
                 try:
                     await scan_task
                 except asyncio.CancelledError:
                     pass
-            scan_task = asyncio.create_task(run_scan())
+                except Exception:
+                    pass
+            await asyncio.sleep(REFRESH_INTERVAL)
+            if ws not in manager.active:
+                return
+            scan_task = asyncio.create_task(run_scan(clear_existing=False))
 
     rescan_task = asyncio.create_task(periodic_rescan())
 
@@ -284,7 +283,7 @@ async def websocket_endpoint(ws: WebSocket):
                 data = await asyncio.wait_for(ws.receive_text(), timeout=60)
                 msg = json.loads(data)
                 if msg.get("type") == "update_filters":
-                    # Update filter state
+                    prev_market = active_market
                     if "market" in msg:
                         filters["market"] = msg["market"]
                     if "pe_max" in msg:
@@ -299,14 +298,19 @@ async def websocket_endpoint(ws: WebSocket):
                         filters["sort_order"] = msg["sort_order"]
                     logger.info("Filters updated: %s", filters)
 
-                    # Cancel current scan and restart with new filters
-                    if scan_task and not scan_task.done():
-                        scan_task.cancel()
-                        try:
-                            await scan_task
-                        except asyncio.CancelledError:
-                            pass
-                    scan_task = asyncio.create_task(run_scan())
+                    market_changed = filters["market"] != prev_market
+                    if market_changed or scan_status == "error" or scan_task is None:
+                        active_market = filters["market"]
+                        if scan_task and not scan_task.done():
+                            scan_task.cancel()
+                            try:
+                                await scan_task
+                            except asyncio.CancelledError:
+                                pass
+                        scan_task = asyncio.create_task(run_scan(clear_existing=True))
+                    else:
+                        # Re-filter and re-rank cached/in-progress raw data immediately
+                        await send_current_snapshot()
 
             except asyncio.TimeoutError:
                 # Send a heartbeat ping to keep the connection alive

@@ -19,8 +19,12 @@ export function useScreener() {
   const [lastUpdated, setLastUpdated] = useState(null);
 
   const wsRef = useRef(null);
+  const filtersRef = useRef(filters);
   const reconnectTimeoutRef = useRef(null);
   const reconnectDelayRef = useRef(1000);
+  const intentionalCloseRef = useRef(false);
+
+  filtersRef.current = filters;
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) {
@@ -42,17 +46,22 @@ export function useScreener() {
       reconnectDelayRef.current = 1000;
       setStatus('scanning');
       setErrorMsg('');
-      
-      // Send initial filters to sync with backend if needed, or backend will start automatically.
-      ws.send(JSON.stringify({ type: 'update_filters', ...filters }));
+
+      // Sync current filters (important on reconnect or non-default initial state)
+      ws.send(JSON.stringify({ type: 'update_filters', ...filtersRef.current }));
     };
 
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'ping') return; // heartbeat
-        
-        if (msg.status) setStatus(msg.status);
+
+        if (msg.status) {
+          setStatus(msg.status);
+          if (msg.status !== 'error') {
+            setErrorMsg('');
+          }
+        }
         if (msg.progress !== undefined) setProgress(msg.progress);
         if (msg.total_scanned !== undefined || msg.total_universe !== undefined) {
           setStats(prev => ({
@@ -76,9 +85,12 @@ export function useScreener() {
 
     ws.onclose = () => {
       console.log('WebSocket disconnected');
-      setStatus('error');
       wsRef.current = null;
-      
+      if (intentionalCloseRef.current) return;
+
+      setStatus('error');
+      setErrorMsg('Connection lost. Reconnecting…');
+
       // Exponential backoff reconnect
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = setTimeout(() => {
@@ -90,32 +102,39 @@ export function useScreener() {
     ws.onerror = () => {
       console.error('WebSocket error');
     };
-  }, [filters]);
+  }, []);
 
   useEffect(() => {
+    intentionalCloseRef.current = false;
     connect();
     return () => {
+      intentionalCloseRef.current = true;
       clearTimeout(reconnectTimeoutRef.current);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Only run once on mount
+  }, [connect]);
 
   const updateFilters = useCallback((newFilters) => {
-    setFilters(prev => {
-      const updated = { ...prev, ...newFilters };
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'update_filters', ...updated }));
-      }
-      return updated;
-    });
-    // Reset local scanning state immediately for UI feedback
-    setStatus('scanning');
-    setProgress(0);
-    setResults([]);
+    const prevFilters = filtersRef.current;
+    const updated = { ...prevFilters, ...newFilters };
+    const marketChanged = updated.market !== prevFilters.market;
+
+    filtersRef.current = updated;
+    setFilters(updated);
+
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'update_filters', ...updated }));
+    }
+
+    if (marketChanged) {
+      setStatus('scanning');
+      setProgress(0);
+      setStats({ total_scanned: 0, total_universe: 0 });
+      setResults([]);
+    }
   }, []);
 
   return {

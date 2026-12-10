@@ -9,6 +9,7 @@ Caching strategy:
   - Falls back to bundled CSV if network fetch fails.
 """
 
+from io import StringIO
 import json
 import logging
 import time
@@ -18,6 +19,16 @@ import httpx
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
+}
+_WIKI_HEADERS = {
+    "User-Agent": "StockScreener/1.0 (https://github.com/Parthparthu/StockScreener)"
+}
 
 CACHE_DIR = Path(__file__).parent.parent / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
@@ -66,6 +77,7 @@ def get_dhan_security_mapping() -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 NIFTY500_CACHE = CACHE_DIR / "nifty500.json"
+SECTORS_CACHE = CACHE_DIR / "sectors.json"
 
 # Wikipedia table URL for Nifty 500 constituent list
 NIFTY500_WIKI_URL = (
@@ -78,6 +90,27 @@ NIFTY500_NSE_CSV = (
 )
 
 
+def _update_sector_cache(new_sectors: dict[str, str]) -> None:
+    if not new_sectors:
+        return
+    existing: dict[str, str] = {}
+    if SECTORS_CACHE.exists():
+        try:
+            existing = json.loads(SECTORS_CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+    existing.update(new_sectors)
+    SECTORS_CACHE.write_text(json.dumps(existing), encoding="utf-8")
+
+
+def get_sector_map() -> dict[str, str]:
+    """Return cached ticker -> sector mapping (populated by universe loaders)."""
+    if SECTORS_CACHE.exists():
+        try:
+            return json.loads(SECTORS_CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
 def _cache_is_fresh(path: Path) -> bool:
     if not path.exists():
         return False
@@ -95,24 +128,43 @@ def get_nifty500_tickers() -> list[str]:
       3. Wikipedia HTML table
     """
     if _cache_is_fresh(NIFTY500_CACHE):
-        tickers = json.loads(NIFTY500_CACHE.read_text())
-        logger.info("Nifty 500: loaded %d tickers from cache", len(tickers))
-        return tickers
+        try:
+            tickers = json.loads(NIFTY500_CACHE.read_text())
+            if len(tickers) > 50:
+                logger.info("Nifty 500: loaded %d tickers from cache", len(tickers))
+                return tickers
+        except Exception as exc:
+            logger.warning("Failed to read Nifty 500 cache: %s", exc)
 
     tickers: list[str] = []
 
     # --- Try NSE direct CSV ---
     try:
-        resp = httpx.get(NIFTY500_NSE_CSV, timeout=30, follow_redirects=True)
+        resp = httpx.get(
+            NIFTY500_NSE_CSV,
+            headers=_BROWSER_HEADERS,
+            timeout=30,
+            follow_redirects=True,
+        )
         resp.raise_for_status()
-        from io import StringIO
         df = pd.read_csv(StringIO(resp.text))
         # Column is typically 'Symbol'
         symbol_col = next(
             (c for c in df.columns if "symbol" in c.lower()), None
         )
         if symbol_col:
-            tickers = [f"{s.strip()}.NS" for s in df[symbol_col].dropna().tolist()]
+            tickers = [f"{str(s).strip()}.NS" for s in df[symbol_col].dropna().tolist()]
+            industry_col = next(
+                (c for c in df.columns if "industry" in c.lower() or "sector" in c.lower()),
+                None,
+            )
+            if industry_col:
+                sectors = {
+                    f"{str(row[symbol_col]).strip()}.NS": str(row[industry_col]).strip()
+                    for _, row in df.iterrows()
+                    if pd.notna(row[symbol_col]) and pd.notna(row[industry_col])
+                }
+                _update_sector_cache(sectors)
             logger.info("Nifty 500: fetched %d tickers from NSE CSV", len(tickers))
     except Exception as exc:
         logger.warning("NSE CSV fetch failed: %s", exc)
@@ -120,13 +172,20 @@ def get_nifty500_tickers() -> list[str]:
     # --- Fallback: Wikipedia ---
     if not tickers:
         try:
-            tables = pd.read_html(NIFTY500_WIKI_URL, match="Symbol")
+            resp = httpx.get(
+                NIFTY500_WIKI_URL,
+                headers=_WIKI_HEADERS,
+                timeout=30,
+                follow_redirects=True,
+            )
+            resp.raise_for_status()
+            tables = pd.read_html(StringIO(resp.text), match="Symbol")
             for tbl in tables:
                 symbol_col = next(
                     (c for c in tbl.columns if "symbol" in str(c).lower()), None
                 )
                 if symbol_col and len(tbl) > 100:
-                    tickers = [f"{s.strip()}.NS" for s in tbl[symbol_col].dropna().tolist()]
+                    tickers = [f"{str(s).strip()}.NS" for s in tbl[symbol_col].dropna().tolist()]
                     logger.info(
                         "Nifty 500: fetched %d tickers from Wikipedia", len(tickers)
                     )
@@ -134,14 +193,14 @@ def get_nifty500_tickers() -> list[str]:
         except Exception as exc:
             logger.warning("Wikipedia fetch failed: %s", exc)
 
-    if not tickers:
-        # Last-resort bundled fallback (top 50 Nifty 500 constituents)
-        tickers = _bundled_nifty50_fallback()
-        logger.warning("Using bundled Nifty 50 fallback (%d tickers)", len(tickers))
+    if tickers:
+        NIFTY500_CACHE.write_text(json.dumps(tickers))
+        return tickers
 
-    # Persist cache
-    NIFTY500_CACHE.write_text(json.dumps(tickers))
-    return tickers
+    # Last-resort bundled fallback (top 50 Nifty 500 constituents; do not cache as full list)
+    fallback = _bundled_nifty50_fallback()
+    logger.warning("Using bundled Nifty 50 fallback (%d tickers)", len(fallback))
+    return fallback
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +210,9 @@ def get_nifty500_tickers() -> list[str]:
 SP500_CACHE = CACHE_DIR / "sp500.json"
 
 SP500_WIKI_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+SP500_GITHUB_CSV = (
+    "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
+)
 
 
 def get_sp500_tickers() -> list[str]:
@@ -158,18 +220,30 @@ def get_sp500_tickers() -> list[str]:
     Return a list of S&P 500 tickers in plain yfinance format (e.g. 'AAPL').
 
     Sources tried in order:
-      1. Local cache (if < 24 h old)
+      1. Local cache (if < 24 h old and > 50 tickers)
       2. Wikipedia S&P 500 constituent table
+      3. GitHub datasets S&P 500 CSV
     """
     if _cache_is_fresh(SP500_CACHE):
-        tickers = json.loads(SP500_CACHE.read_text())
-        logger.info("S&P 500: loaded %d tickers from cache", len(tickers))
-        return tickers
+        try:
+            tickers = json.loads(SP500_CACHE.read_text())
+            if len(tickers) > 50:
+                logger.info("S&P 500: loaded %d tickers from cache", len(tickers))
+                return tickers
+        except Exception as exc:
+            logger.warning("Failed to read S&P 500 cache: %s", exc)
 
     tickers: list[str] = []
 
     try:
-        tables = pd.read_html(SP500_WIKI_URL, match="Symbol")
+        resp = httpx.get(
+            SP500_WIKI_URL,
+            headers=_WIKI_HEADERS,
+            timeout=30,
+            follow_redirects=True,
+        )
+        resp.raise_for_status()
+        tables = pd.read_html(StringIO(resp.text), match="Symbol")
         for tbl in tables:
             symbol_col = next(
                 (c for c in tbl.columns if "symbol" in str(c).lower()), None
@@ -178,17 +252,55 @@ def get_sp500_tickers() -> list[str]:
                 raw = tbl[symbol_col].dropna().tolist()
                 # BRK.B → BRK-B for yfinance
                 tickers = [str(s).strip().replace(".", "-") for s in raw]
+                sector_col = next(
+                    (c for c in tbl.columns if "sector" in str(c).lower()),
+                    None,
+                )
+                if sector_col:
+                    sectors = {
+                        str(row[symbol_col]).strip().replace(".", "-"): str(row[sector_col]).strip()
+                        for _, row in tbl.iterrows()
+                        if pd.notna(row[symbol_col]) and pd.notna(row[sector_col])
+                    }
+                    _update_sector_cache(sectors)
                 logger.info("S&P 500: fetched %d tickers from Wikipedia", len(tickers))
                 break
     except Exception as exc:
         logger.warning("S&P 500 Wikipedia fetch failed: %s", exc)
 
     if not tickers:
-        tickers = _bundled_sp50_fallback()
-        logger.warning("Using bundled SP50 fallback (%d tickers)", len(tickers))
+        try:
+            resp = httpx.get(SP500_GITHUB_CSV, timeout=30, follow_redirects=True)
+            resp.raise_for_status()
+            df = pd.read_csv(StringIO(resp.text))
+            symbol_col = next(
+                (c for c in df.columns if "symbol" in str(c).lower()), None
+            )
+            if symbol_col and len(df) > 400:
+                raw = df[symbol_col].dropna().tolist()
+                tickers = [str(s).strip().replace(".", "-") for s in raw]
+                sector_col = next(
+                    (c for c in df.columns if "sector" in str(c).lower()),
+                    None,
+                )
+                if sector_col:
+                    sectors = {
+                        str(row[symbol_col]).strip().replace(".", "-"): str(row[sector_col]).strip()
+                        for _, row in df.iterrows()
+                        if pd.notna(row[symbol_col]) and pd.notna(row[sector_col])
+                    }
+                    _update_sector_cache(sectors)
+                logger.info("S&P 500: fetched %d tickers from GitHub CSV", len(tickers))
+        except Exception as exc:
+            logger.warning("S&P 500 GitHub CSV fetch failed: %s", exc)
 
-    SP500_CACHE.write_text(json.dumps(tickers))
-    return tickers
+    if tickers:
+        SP500_CACHE.write_text(json.dumps(tickers))
+        return tickers
+
+    fallback = _bundled_sp50_fallback()
+    logger.warning("Using bundled SP50 fallback (%d tickers)", len(fallback))
+    return fallback
 
 
 # ---------------------------------------------------------------------------
