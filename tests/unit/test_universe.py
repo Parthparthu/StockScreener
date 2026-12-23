@@ -18,11 +18,13 @@ def test_universe_degraded_fallback_never_silent(tmp_path, monkeypatch):
 
     assert res_nse.degraded is True
     assert res_nse.count == 50
+    assert res_nse.expected_count == 500
     assert "fallback" in res_nse.source
     assert "survivorship" in res_nse.survivorship_note.lower()
 
     assert res_nyse.degraded is True
     assert res_nyse.count == 50
+    assert res_nyse.expected_count == 500
 
 
 def test_universe_atomic_cache_roundtrip(tmp_path):

@@ -96,7 +96,14 @@ def test_completed_vs_provisional_relative_volume():
     )
     # Completed-session volume_ratio remains 3.0 (not distorted by incomplete intraday bar)
     assert ind["volume_ratio"] == 3.0
+    assert ind["avg_volume_20d"] == 1000.0
     assert ind["provisional_volume_ratio"] is not None
     assert ind["provisional_volume_ratio"] < 0.3
     assert ind["avg_traded_value_20d"] is not None
+    assert ind["sma_20"] is not None
+    assert ind["sma_50"] is None
+    assert "sma_50" in ind["unavailable_reasons"]
+    assert "sma_200" in ind["unavailable_reasons"]
+    assert ind["week52_high_computed"] == 102.0
+    assert ind["week52_low_computed"] == 98.0
     assert ind["distance_from_52w_high_pct"] == pytest.approx(-8.18, abs=0.05)

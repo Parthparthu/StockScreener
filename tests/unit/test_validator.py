@@ -29,7 +29,19 @@ def _make_valid_ohlcv(periods: int = 30, end_date: str = "2026-12-22") -> pd.Dat
 def test_rejects_empty_or_missing_columns():
     res = validate_ohlcv("TEST.NS", "NSE", pd.DataFrame())
     assert res.validation_status == "rejected"
+    assert res.validation_state == "INVALID"
     assert res.freshness_status == "unavailable"
+    assert len(res.details) >= 1 and res.details[0].message
+
+
+def test_insufficient_history_state():
+    df = _make_valid_ohlcv(periods=10, end_date="2026-12-22")
+    res = validate_ohlcv(
+        "TEST.NS", "NSE", df, now_utc=datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)
+    )
+    assert res.validation_status == "rejected"
+    assert res.validation_state == "INSUFFICIENT_HISTORY"
+    assert any("minimum 16" in d.message for d in res.details)
 
 
 def test_rejects_non_positive_price_and_negative_volume():
@@ -102,16 +114,18 @@ def test_flags_stale_data():
     now_utc = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)
     res = validate_ohlcv("TEST.NS", "NSE", df, now_utc=now_utc, stale_after_days=5)
     assert res.freshness_status == "stale"
+    assert res.validation_state == "STALE"
 
 
 def test_validate_fundamentals_missing_non_positive_and_currency_mismatch():
     now_dt = datetime.now(timezone.utc)
 
     missing_rec = FundamentalRecord(symbol="A.NS", provider="test", retrieved_at=now_dt)
-    clean_missing, issues_missing = validate_fundamentals("NSE", missing_rec)
+    clean_missing, issues_missing, details_missing = validate_fundamentals("NSE", missing_rec)
     assert clean_missing.pe_ratio is None
     assert clean_missing.pe_status == "missing"
     assert "missing_pe_ratio" in issues_missing
+    assert len(details_missing) >= 1
 
     neg_rec = FundamentalRecord(
         symbol="B.NS",
@@ -121,7 +135,21 @@ def test_validate_fundamentals_missing_non_positive_and_currency_mismatch():
         currency="USD",
         market_cap=1000,
     )
-    clean_neg, issues_neg = validate_fundamentals("NSE", neg_rec)
+    clean_neg, issues_neg, details_neg = validate_fundamentals("NSE", neg_rec)
     assert clean_neg.pe_status == "non_positive"
     assert clean_neg.market_cap is None  # cleared due to INR vs USD mismatch
     assert any("currency_mismatch" in i for i in issues_neg)
+    assert any("Expected INR" in d.message for d in details_neg)
+
+
+def test_exchange_holiday_calendar_is_explicit_fallback():
+    from datetime import date
+    from app.data.provider import is_trading_day, last_completed_trading_session
+
+    assert is_trading_day("NSE", date(2026, 1, 26)) is False  # Republic Day
+    assert is_trading_day("NYSE", date(2026, 6, 19)) is False  # Juneteenth
+    session_dt, note = last_completed_trading_session(
+        "NSE", datetime(2026, 1, 26, 10, 0, tzinfo=timezone.utc)
+    )
+    assert session_dt == date(2026, 1, 23)  # previous Friday
+    assert "fallback" in note.lower()

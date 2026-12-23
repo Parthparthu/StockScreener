@@ -44,6 +44,8 @@ def _build_ws_snapshot(state, config: ScreenerFilterConfig, top_n: int) -> dict:
         "freshness": report.freshness_status if report is not None else "historical",
         "universe_degraded": report.universe_degraded if report is not None else False,
         "provider": report.provider if report is not None else "yahoo_finance_unofficial",
+        "last_completed_session": report.last_completed_session if report is not None else None,
+        "calendar_source": report.calendar_source if report is not None else "fallback_fixed_holidays",
     }
 
 

@@ -65,6 +65,7 @@ def create_app(
         request_timeout_s=cfg.request_timeout_s,
         max_retries=cfg.max_retries,
         retry_backoff_s=cfg.retry_backoff_s,
+        max_retry_delay_s=cfg.max_retry_delay_s,
         info_cache_ttl_s=cfg.info_cache_ttl_s,
     )
     coordinator = ScanCoordinator(

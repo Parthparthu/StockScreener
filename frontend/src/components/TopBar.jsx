@@ -15,16 +15,20 @@ function formatRelativeAge(date) {
 
 export function TopBar({
   status,
+  connectionState = 'connected',
   lastUpdated,
   mode = 'live',
   backendUrl = '',
   isSyncingFeed = false,
+  dataHealth = null,
   onRefresh,
   onConfigureBackend,
 }) {
   const isScanning = status === 'scanning';
-  const isError = status === 'error';
-  const isSnapshot = mode === 'snapshot';
+  const isScanError = status === 'error';
+  const isSnapshot = mode === 'snapshot' || connectionState === 'snapshot';
+  const isDisconnected = !isSnapshot && connectionState === 'disconnected';
+  const isConnecting = !isSnapshot && connectionState === 'connecting';
 
   const [, setTick] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -58,21 +62,44 @@ export function TopBar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [dialogOpen]);
 
-  const statusColor = isScanning
-    ? 'var(--yellow)'
-    : isError
-      ? 'var(--red)'
+  const freshness = dataHealth?.freshness || 'historical';
+  const universeDegraded = Boolean(dataHealth?.universeDegraded);
+
+  const statusColor = isDisconnected
+    ? 'var(--red)'
+    : isConnecting || isScanning || isScanError || freshness === 'stale'
+      ? 'var(--yellow)'
       : 'var(--green)';
 
-  const statusLabel = isScanning
-    ? 'Scanning…'
-    : isError
-      ? 'Disconnected'
+  const badgeLabel = universeDegraded
+    ? 'DATA DEGRADED'
+    : freshness === 'stale'
+      ? 'STALE'
       : isSnapshot
-        ? 'Snapshot Sync (60s)'
-        : 'Daily / Delayed WS';
+        ? 'SNAPSHOT'
+        : freshness === 'delayed'
+          ? 'DELAYED DATA'
+          : 'DAILY DATA';
 
-  const badgeLabel = isSnapshot ? 'GITHUB SNAPSHOT' : 'DELAYED FEED';
+  const statusLabel = isSnapshot
+    ? isScanError
+      ? 'Snapshot Error'
+      : 'Snapshot Sync (60s)'
+    : isDisconnected
+      ? 'Disconnected'
+      : isConnecting
+        ? 'Connecting…'
+        : isScanning
+          ? 'Connected · Scanning…'
+          : isScanError || freshness === 'stale'
+            ? 'Connected · Stale Data'
+            : freshness === 'partially_validated'
+              ? 'Connected · Partial Data'
+              : freshness === 'delayed'
+                ? 'Connected · Delayed Data'
+                : freshness === 'unavailable'
+                  ? 'Connected · Unavailable'
+                  : 'Connected · Daily Data';
   const relativeAge = formatRelativeAge(lastUpdated);
   const exactTimestamp = lastUpdated
     ? lastUpdated.toLocaleString(undefined, {

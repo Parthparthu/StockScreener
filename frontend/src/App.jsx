@@ -9,6 +9,7 @@ import './App.css';
 function App() {
   const {
     mode,
+    connectionState,
     status,
     progress,
     stats,
@@ -39,10 +40,12 @@ function App() {
       <div className="app-shell">
         <TopBar
           status={status}
+          connectionState={connectionState}
           lastUpdated={lastUpdated}
           mode={mode}
           backendUrl={backendUrl}
           isSyncingFeed={isSyncingFeed}
+          dataHealth={dataHealth}
           onRefresh={refreshSnapshot}
           onConfigureBackend={configureBackend}
         />

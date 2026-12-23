@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     request_timeout_s: float = Field(default=20.0, ge=2.0, le=120.0)
     max_retries: int = Field(default=2, ge=0, le=5)
     retry_backoff_s: float = Field(default=1.0, ge=0.1, le=10.0)
+    max_retry_delay_s: float = Field(default=10.0, ge=0.1, le=30.0)
     max_concurrent_batches: int = Field(default=1, ge=1, le=4)
     info_cache_ttl_s: int = Field(default=900, ge=60, le=86400)
     universe_cache_ttl_s: int = Field(default=86400, ge=300, le=604800)
@@ -69,6 +70,10 @@ class Settings(BaseSettings):
     stale_after_days: int = Field(default=5, ge=1, le=30)
     price_jump_warn_pct: float = Field(default=50.0, ge=10.0, le=500.0)
     min_history_bars_rsi: int = Field(default=30, ge=15, le=200)
+
+    # Snapshot acceptance policy (prevents severe partial failures from overwriting healthy snapshots)
+    min_snapshot_universe_coverage_ratio: float = Field(default=0.80, gt=0.0, le=1.0)
+    min_snapshot_retention_ratio: float = Field(default=0.80, gt=0.0, le=1.0)
 
     # Screening defaults
     default_market: Literal["NSE", "NYSE"] = "NSE"

@@ -69,6 +69,7 @@ function isStaticHosting() {
 
 export function useScreener() {
   const [mode, setMode] = useState('live'); // 'live' | 'snapshot'
+  const [connectionState, setConnectionState] = useState('connecting'); // connecting, connected, disconnected, snapshot
   const [status, setStatus] = useState('idle'); // idle, scanning, done, error
   const [progress, setProgress] = useState(0);
   const [stats, setStats] = useState({ total_scanned: 0, total_universe: 0 });
@@ -112,6 +113,7 @@ export function useScreener() {
         const ranked = computeSnapshotResults(cached.stocks, filtersRef.current);
         setMode('snapshot');
         modeRef.current = 'snapshot';
+        setConnectionState('snapshot');
         setStatus('done');
         setProgress(1);
         setStats({
@@ -165,6 +167,7 @@ export function useScreener() {
 
         setMode('snapshot');
         modeRef.current = 'snapshot';
+        setConnectionState('snapshot');
         setStatus('done');
         setProgress(1);
         setStats({
@@ -189,7 +192,8 @@ export function useScreener() {
         }
         console.error('Failed to load snapshot:', err);
         if (!silent) {
-          setStatus('error');
+          setConnectionState('disconnected');
+      setStatus('error');
           setErrorMsg('Failed to load market snapshot. Please try refreshing.');
         }
         return false;
@@ -237,6 +241,7 @@ export function useScreener() {
     if (!explicitUrl && isStaticHosting()) {
       modeRef.current = 'snapshot';
       setMode('snapshot');
+      setConnectionState('snapshot');
       loadSnapshot(filtersRef.current.market);
       return;
     }
@@ -252,6 +257,7 @@ export function useScreener() {
     const host = window.location.port === '5173' ? 'localhost:8080' : window.location.host;
     const wsUrl = explicitUrl || `${protocol}//${host}/ws`;
 
+    setConnectionState('connecting');
     setStatus('idle');
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
@@ -262,6 +268,7 @@ export function useScreener() {
       reconnectDelayRef.current = 1000;
       modeRef.current = 'live';
       setMode('live');
+      setConnectionState('connected');
       setStatus('scanning');
       setErrorMsg('');
 
@@ -321,6 +328,7 @@ export function useScreener() {
         }
       }
 
+      setConnectionState('disconnected');
       setStatus('error');
       setErrorMsg(
         explicitUrl
@@ -466,6 +474,7 @@ export function useScreener() {
 
   return {
     mode,
+    connectionState,
     status,
     progress,
     stats,

@@ -61,6 +61,9 @@ async def export_market(
         "freshness_status": report.freshness_status if report else "historical",
         "universe_degraded": report.universe_degraded if report else False,
         "provider": report.provider if report else "yahoo_finance_unofficial",
+        "last_completed_session": report.last_completed_session if report else None,
+        "calendar_source": report.calendar_source if report else "fallback_fixed_holidays",
+        "calendar_note": report.calendar_note if report else "",
         "quality_report": report.model_dump() if report else None,
         "stocks": stocks,
     }
@@ -100,6 +103,7 @@ async def main() -> int:
         request_timeout_s=settings.request_timeout_s,
         max_retries=settings.max_retries,
         retry_backoff_s=settings.retry_backoff_s,
+        max_retry_delay_s=settings.max_retry_delay_s,
         info_cache_ttl_s=settings.info_cache_ttl_s,
     )
     coordinator = ScanCoordinator(
@@ -119,6 +123,7 @@ async def main() -> int:
                 "coverage_summary": data["coverage_summary"],
                 "freshness_status": data["freshness_status"],
                 "universe_degraded": data["universe_degraded"],
+                "last_completed_session": data["last_completed_session"],
                 "generated_at": data["generated_at"],
             }
         except Exception as exc:

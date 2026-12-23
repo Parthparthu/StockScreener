@@ -40,9 +40,26 @@ FreshnessStatus = Literal[
     "unavailable",
     "partially_validated",
 ]
+# Legacy coarse status retained for backward compatibility
 ValidationStatus = Literal["valid", "warning", "rejected"]
+# Explicit Milestone 1 validation states
+ValidationState = Literal[
+    "VALID",
+    "WARNING",
+    "INVALID",
+    "STALE",
+    "INSUFFICIENT_HISTORY",
+]
 PEStatus = Literal["positive", "non_positive", "missing"]
 MissingDataPolicy = Literal["exclude", "include_flagged"]
+
+
+class ValidationIssue(BaseModel):
+    """Structured validation finding with human-readable explanation."""
+
+    code: str
+    severity: Literal["info", "warning", "error"]
+    message: str
 
 
 class ScreenerFilterConfig(BaseModel):
@@ -59,6 +76,22 @@ class ScreenerFilterConfig(BaseModel):
     exclude_non_positive_pe: bool = True
     missing_data_policy: MissingDataPolicy = "exclude"
     include_provisional_volume: bool = False
+
+
+class QuoteRecord(BaseModel):
+    """Latest available quote snapshot returned by a MarketDataProvider."""
+
+    symbol: str
+    provider: str
+    retrieved_at: datetime
+    price: FiniteFloat | None = None
+    volume: int | None = None
+    currency: str | None = None
+    exchange: str | None = None
+    quote_timestamp: str | None = None
+    is_delayed: bool = True
+    fetch_failed: bool = False
+    error_reason: str | None = None
 
 
 class FundamentalRecord(BaseModel):
@@ -92,21 +125,31 @@ class StockRecord(BaseModel):
     freshness_status: FreshnessStatus
     is_delayed_or_historical: bool = True
     is_provisional_candle: bool = False
+
+    # Backward-compatible status + codes
     validation_status: ValidationStatus
     validation_issues: list[str] = Field(default_factory=list)
+    # Explicit Milestone 1 validation state + human-readable findings
+    validation_state: ValidationState = "VALID"
+    validation_details: list[ValidationIssue] = Field(default_factory=list)
 
-    # Core price & technicals (computed on completed daily candles unless noted)
+    # Core price & technicals (computed strictly on completed daily candles unless noted)
     price: FiniteFloat | None = None
     day_change_pct: FiniteFloat | None = None
     volume_ratio: FiniteFloat | None = None
     provisional_volume_ratio: FiniteFloat | None = None
+    avg_volume_20d: FiniteFloat | None = None
     rsi: FiniteFloat | None = None
+    sma_20: FiniteFloat | None = None
     sma_50: FiniteFloat | None = None
     sma_200: FiniteFloat | None = None
     ema_20: FiniteFloat | None = None
     atr_14: FiniteFloat | None = None
     avg_traded_value_20d: FiniteFloat | None = None
+    week52_high_computed: FiniteFloat | None = None
+    week52_low_computed: FiniteFloat | None = None
     distance_from_52w_high_pct: FiniteFloat | None = None
+    indicator_unavailable_reasons: dict[str, str] = Field(default_factory=dict)
 
     # Fundamentals
     pe_ratio: FiniteFloat | None = None
@@ -130,15 +173,31 @@ class DataQualityReport(BaseModel):
     universe_source: str
     universe_degraded: bool = False
     survivorship_note: str
+
+    # Backward-compatible counts + explicit Milestone 1 breakdown
     total_requested: int = 0
+    successfully_retrieved_count: int = 0
     successfully_validated: int = 0
+    validated_count: int = 0
+    failed_count: int = 0
+    missing_data_count: int = 0
+
     failed_symbols: list[str] = Field(default_factory=list)
     missing_fundamentals: list[str] = Field(default_factory=list)
     stale_symbols: list[str] = Field(default_factory=list)
     rejected_symbols: list[str] = Field(default_factory=list)
     provider_errors: list[str] = Field(default_factory=list)
+
     duration_seconds: FiniteFloat = 0.0
+    coverage_ratio: FiniteFloat = 0.0
+    retention_ratio: FiniteFloat | None = None
+    retained_overlap_count: int | None = None
+    last_completed_session: str | None = None
     last_successful_scan: str | None = None
+    snapshot_accepted: bool = True
+    rejection_reason: str | None = None
+    calendar_source: str = "fallback_fixed_holidays"
+    calendar_note: str = ""
     freshness_status: FreshnessStatus = "unavailable"
     coverage_summary: str = "0 / 0 symbols successfully validated"
 
