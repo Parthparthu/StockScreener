@@ -8,6 +8,7 @@ import './App.css';
 
 function App() {
   const {
+    mode,
     status,
     progress,
     stats,
@@ -16,6 +17,7 @@ function App() {
     errorMsg,
     lastUpdated,
     updateFilters,
+    refreshSnapshot,
   } = useScreener();
 
   const handleSort = (column) => {
@@ -31,7 +33,12 @@ function App() {
 
       {/* App Shell */}
       <div className="app-shell">
-        <TopBar status={status} lastUpdated={lastUpdated} />
+        <TopBar
+          status={status}
+          lastUpdated={lastUpdated}
+          mode={mode}
+          onRefresh={refreshSnapshot}
+        />
 
         {/* Main Content Area */}
         <main className="app-main">
