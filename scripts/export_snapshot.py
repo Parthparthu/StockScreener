@@ -1,9 +1,9 @@
 """
 scripts/export_snapshot.py
 --------------------------
-Generates static JSON market snapshots (nse.json, nyse.json) using the
-screener universe and fetcher modules so the frontend can run serverless
-on GitHub Pages without a live Python backend.
+Generates static JSON market snapshots (nse.json, nyse.json, meta.json) using
+the validated app.data pipeline so the frontend can run serverless on GitHub
+Pages without a live Python backend.
 
 Usage:
     python scripts/export_snapshot.py --out frontend/dist/data
@@ -19,19 +19,14 @@ import logging
 from pathlib import Path
 import sys
 
-import yfinance as yf
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-tz_cache_dir = PROJECT_ROOT / "cache" / "yf_tz_cache"
-tz_cache_dir.mkdir(parents=True, exist_ok=True)
-if hasattr(yf, "set_tz_cache_location"):
-    yf.set_tz_cache_location(str(tz_cache_dir))
-
-from screener.fetcher import scan_universe
-from screener.universe import get_nifty500_tickers, get_sp500_tickers
+from app.config import get_settings
+from app.data.coordinator import ScanCoordinator
+from app.data.universe import UniverseManager
+from app.data.yahoo_provider import YahooFinanceProvider
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,43 +35,40 @@ logging.basicConfig(
 logger = logging.getLogger("export_snapshot")
 
 
-async def export_market(market: str, out_dir: Path) -> dict:
-    """Scan all tickers for a market and write <market>.json."""
-    if market == "NSE":
-        tickers = await asyncio.to_thread(get_nifty500_tickers)
-        filename = "nse.json"
-    elif market == "NYSE":
-        tickers = await asyncio.to_thread(get_sp500_tickers)
-        filename = "nyse.json"
-    else:
-        raise ValueError(f"Unsupported market: {market}")
+async def export_market(
+    coordinator: ScanCoordinator,
+    market: str,
+    out_dir: Path,
+) -> dict:
+    """Scan all tickers for a market using the validated pipeline and write <market>.json."""
+    async for _state, _batch in coordinator.scan_market_stream(market):
+        pass
 
-    total_universe = len(tickers)
-    stocks_by_ticker: dict[str, dict] = {}
-    total_scanned = 0
-
-    logger.info("Exporting %s snapshot (%d tickers)...", market, total_universe)
-    async for batch, scanned in scan_universe(tickers, {}):
-        for item in batch:
-            stocks_by_ticker[item["ticker"]] = item
-        total_scanned = scanned
+    state = coordinator.get_state(market)
+    report = state.quality_report
+    stocks = [rec.model_dump() for rec in state.records_by_ticker.values()]
+    generated_at = datetime.now(timezone.utc).isoformat()
 
     payload = {
         "market": market,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "total_universe": total_universe,
-        "total_scanned": total_scanned,
-        "stocks": list(stocks_by_ticker.values()),
+        "generated_at": generated_at,
+        "total_universe": state.total_universe,
+        "total_scanned": state.total_scanned,
+        "successfully_validated": len(stocks),
+        "coverage_summary": (
+            report.coverage_summary if report else f"{len(stocks)} / {state.total_universe}"
+        ),
+        "freshness_status": report.freshness_status if report else "historical",
+        "universe_degraded": report.universe_degraded if report else False,
+        "provider": report.provider if report else "yahoo_finance_unofficial",
+        "quality_report": report.model_dump() if report else None,
+        "stocks": stocks,
     }
 
+    filename = "nse.json" if market == "NSE" else "nyse.json"
     out_file = out_dir / filename
     out_file.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    logger.info(
-        "Wrote %s (%d usable stocks out of %d universe)",
-        out_file,
-        len(payload["stocks"]),
-        total_universe,
-    )
+    logger.info("Wrote %s (%s)", out_file, payload["coverage_summary"])
     return payload
 
 
@@ -85,8 +77,8 @@ async def main() -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=PROJECT_ROOT / "frontend" / "public" / "data",
-        help="Output directory for nse.json and nyse.json",
+        default=PROJECT_ROOT / "frontend" / "dist" / "data",
+        help="Output directory for nse.json, nyse.json, and meta.json",
     )
     parser.add_argument(
         "--markets",
@@ -98,13 +90,35 @@ async def main() -> int:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
+    settings = get_settings()
+    universe_manager = UniverseManager(
+        cache_dir=settings.cache_dir,
+        ttl_seconds=settings.universe_cache_ttl_s,
+    )
+    provider = YahooFinanceProvider(
+        cache_dir=settings.cache_dir,
+        request_timeout_s=settings.request_timeout_s,
+        max_retries=settings.max_retries,
+        retry_backoff_s=settings.retry_backoff_s,
+        info_cache_ttl_s=settings.info_cache_ttl_s,
+    )
+    coordinator = ScanCoordinator(
+        settings=settings,
+        provider=provider,
+        universe_manager=universe_manager,
+        database=None,
+    )
+
     summary = {}
     for market in args.markets:
         try:
-            data = await export_market(market, args.out)
+            data = await export_market(coordinator, market, args.out)
             summary[market] = {
-                "stocks": len(data["stocks"]),
+                "stocks": data["successfully_validated"],
                 "total_universe": data["total_universe"],
+                "coverage_summary": data["coverage_summary"],
+                "freshness_status": data["freshness_status"],
+                "universe_degraded": data["universe_degraded"],
                 "generated_at": data["generated_at"],
             }
         except Exception as exc:

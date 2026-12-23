@@ -78,6 +78,12 @@ export function useScreener() {
   const [lastUpdated, setLastUpdated] = useState(null);
   const [backendUrl, setBackendUrlState] = useState(() => resolveExplicitWsUrl() || '');
   const [isSyncingFeed, setIsSyncingFeed] = useState(false);
+  const [dataHealth, setDataHealth] = useState({
+    coverage: '',
+    freshness: 'historical',
+    universeDegraded: false,
+    provider: 'yahoo_finance_unofficial',
+  });
 
   const wsRef = useRef(null);
   const modeRef = useRef('live');
@@ -114,6 +120,14 @@ export function useScreener() {
         });
         setResults(ranked);
         setLastUpdated(cached.generated_at ? new Date(cached.generated_at) : null);
+        setDataHealth({
+          coverage:
+            cached.coverage_summary ||
+            `${cached.successfully_validated ?? cached.stocks.length} / ${cached.total_universe ?? cached.stocks.length} symbols validated`,
+          freshness: cached.freshness_status || 'historical',
+          universeDegraded: Boolean(cached.universe_degraded),
+          provider: cached.provider || 'yahoo_finance_unofficial',
+        });
         setErrorMsg('');
         return true;
       }
@@ -159,6 +173,14 @@ export function useScreener() {
         });
         setResults(ranked);
         setLastUpdated(payload.generated_at ? new Date(payload.generated_at) : new Date());
+        setDataHealth({
+          coverage:
+            payload.coverage_summary ||
+            `${payload.successfully_validated ?? payload.stocks.length} / ${payload.total_universe ?? payload.stocks.length} symbols validated`,
+          freshness: payload.freshness_status || 'historical',
+          universeDegraded: Boolean(payload.universe_degraded),
+          provider: payload.provider || 'yahoo_finance_unofficial',
+        });
         setErrorMsg('');
         return true;
       } catch (err) {
@@ -266,6 +288,14 @@ export function useScreener() {
         }
         if (msg.results) {
           setResults(msg.results);
+        }
+        if (msg.coverage || msg.freshness || msg.provider) {
+          setDataHealth((prev) => ({
+            coverage: msg.coverage ?? prev.coverage,
+            freshness: msg.freshness ?? prev.freshness,
+            universeDegraded: msg.universe_degraded ?? prev.universeDegraded,
+            provider: msg.provider ?? prev.provider,
+          }));
         }
         if (msg.status === 'done') {
           setLastUpdated(new Date());
@@ -445,6 +475,7 @@ export function useScreener() {
     lastUpdated,
     backendUrl,
     isSyncingFeed,
+    dataHealth,
     updateFilters,
     refreshSnapshot,
     configureBackend,

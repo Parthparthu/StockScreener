@@ -18,6 +18,7 @@ function App() {
     lastUpdated,
     backendUrl,
     isSyncingFeed,
+    dataHealth,
     updateFilters,
     refreshSnapshot,
     configureBackend,
@@ -113,6 +114,50 @@ function App() {
                 </motion.div>
               )}
             </AnimatePresence>
+
+            {/* Data Coverage & Freshness Bar */}
+            {dataHealth.coverage && (
+              <div
+                className="glass-panel"
+                style={{
+                  padding: '0.6rem 1.1rem',
+                  borderRadius: '14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.65rem',
+                  fontSize: '0.78rem',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 600, color: 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                    {dataHealth.coverage}
+                  </span>
+                  <span
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 'var(--radius-pill)',
+                      background: dataHealth.universeDegraded
+                        ? 'rgba(234, 179, 8, 0.16)'
+                        : 'rgba(255, 255, 255, 0.06)',
+                      border: dataHealth.universeDegraded
+                        ? '1px solid rgba(234, 179, 8, 0.45)'
+                        : '1px solid var(--border)',
+                      color: dataHealth.universeDegraded ? 'var(--yellow)' : 'var(--text-secondary)',
+                      textTransform: 'capitalize',
+                    }}
+                  >
+                    {dataHealth.freshness.replace(/_/g, ' ')}
+                    {dataHealth.universeDegraded ? ' · Fallback Universe' : ''}
+                  </span>
+                </div>
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>
+                  Research &amp; paper analysis only · Completed daily bars ({dataHealth.provider})
+                </span>
+              </div>
+            )}
 
             {/* Data Table */}
             <DataTable

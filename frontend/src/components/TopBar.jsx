@@ -69,10 +69,10 @@ export function TopBar({
     : isError
       ? 'Disconnected'
       : isSnapshot
-        ? 'Auto-Sync (60s)'
-        : 'Live Stream';
+        ? 'Snapshot Sync (60s)'
+        : 'Daily / Delayed WS';
 
-  const badgeLabel = isSnapshot ? 'GITHUB FEED' : 'LIVE';
+  const badgeLabel = isSnapshot ? 'GITHUB SNAPSHOT' : 'DELAYED FEED';
   const relativeAge = formatRelativeAge(lastUpdated);
   const exactTimestamp = lastUpdated
     ? lastUpdated.toLocaleString(undefined, {

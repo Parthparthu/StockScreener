@@ -1,6 +1,11 @@
 venv/
 __pycache__/
 cache/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
 *.log
 *.pyc
 .vscode/
@@ -9,3 +14,5 @@ node_modules/
 dist/
 build/
 .env
+.pytest_cache/
+.gravitas/

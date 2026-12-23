@@ -8,21 +8,27 @@ const VALID_SORT_KEYS = new Set([
 ]);
 
 /**
- * Filter stocks using the same rules as screener/filters.py:
+ * Filter stocks using the same rules as app/analytics/screener.py:
+ *   - rejected records never pass
  *   - pe_ratio, volume_ratio, and rsi must be present (non-null/finite)
- *   - pe_ratio <= pe_max
- *   - volume_ratio >= volume_min
- *   - rsi >= rsi_min
+ *   - non-positive P/E (<= 0) is excluded by default
+ *   - pe_ratio <= pe_max, volume_ratio >= volume_min, rsi >= rsi_min
  */
-export function applyFilters(stocks, { pe_max = 20.0, volume_min = 2.0, rsi_min = 50.0 } = {}) {
+export function applyFilters(
+  stocks,
+  { pe_max = 20.0, volume_min = 2.0, rsi_min = 50.0, exclude_non_positive_pe = true } = {},
+) {
   if (!Array.isArray(stocks)) return [];
 
   return stocks.filter((stock) => {
+    if (stock?.validation_status === 'rejected') return false;
+
     const pe = stock?.pe_ratio;
     const volRatio = stock?.volume_ratio;
     const rsi = stock?.rsi;
 
     if (pe == null || volRatio == null || rsi == null) return false;
+    if (exclude_non_positive_pe && pe <= 0) return false;
     if (pe > pe_max) return false;
     if (volRatio < volume_min) return false;
     if (rsi < rsi_min) return false;
