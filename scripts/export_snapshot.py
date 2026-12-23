@@ -19,9 +19,16 @@ import logging
 from pathlib import Path
 import sys
 
+import yfinance as yf
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+tz_cache_dir = PROJECT_ROOT / "cache" / "yf_tz_cache"
+tz_cache_dir.mkdir(parents=True, exist_ok=True)
+if hasattr(yf, "set_tz_cache_location"):
+    yf.set_tz_cache_location(str(tz_cache_dir))
 
 from screener.fetcher import scan_universe
 from screener.universe import get_nifty500_tickers, get_sp500_tickers

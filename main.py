@@ -42,6 +42,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -69,6 +70,19 @@ BASE_DIR = Path(__file__).parent
 DIST_DIR = BASE_DIR / "frontend" / "dist"
 
 app = FastAPI(title="Stock Screener", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://parthparthu.github.io",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    ],
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 # Only mount /assets if the directory exists (prevents crash before first npm run build)
 assets_dir = DIST_DIR / "assets"

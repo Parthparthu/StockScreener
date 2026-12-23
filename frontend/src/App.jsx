@@ -16,8 +16,11 @@ function App() {
     filters,
     errorMsg,
     lastUpdated,
+    backendUrl,
+    isSyncingFeed,
     updateFilters,
     refreshSnapshot,
+    configureBackend,
   } = useScreener();
 
   const handleSort = (column) => {
@@ -37,7 +40,10 @@ function App() {
           status={status}
           lastUpdated={lastUpdated}
           mode={mode}
+          backendUrl={backendUrl}
+          isSyncingFeed={isSyncingFeed}
           onRefresh={refreshSnapshot}
+          onConfigureBackend={configureBackend}
         />
 
         {/* Main Content Area */}

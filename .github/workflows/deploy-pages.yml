@@ -4,8 +4,8 @@ on:
   push:
     branches: ["main"]
   schedule:
-    # Refresh market snapshots every 30 minutes across NSE & US market hours (Mon-Fri UTC)
-    - cron: "*/30 3-21 * * 1-5"
+    # Refresh market snapshots every 5 minutes across NSE & US market hours (Mon-Fri UTC)
+    - cron: "*/5 3-21 * * 1-5"
   workflow_dispatch:
 
 permissions:

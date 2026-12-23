@@ -10,14 +10,22 @@ const DEFAULT_FILTERS = {
   sort_order: 'desc',
 };
 
-function resolveExplicitWsUrl() {
-  if (typeof window === 'undefined') return null;
-  const params = new URLSearchParams(window.location.search);
-  const raw = params.get('backend') || import.meta.env.VITE_WS_URL || '';
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
+const BACKEND_STORAGE_KEY = 'stockscreener_backend_url';
+const SNAPSHOT_POLL_INTERVAL_MS = 60_000;
 
-  let normalized = trimmed
+export function normalizeWsUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+    if (!/^(wss?|https?):\/\//i.test(candidate)) return null;
+  } else {
+    candidate = `wss://${candidate}`;
+  }
+
+  let normalized = candidate
     .replace(/^https:\/\//i, 'wss://')
     .replace(/^http:\/\//i, 'ws://')
     .replace(/\/+$/, '');
@@ -25,7 +33,32 @@ function resolveExplicitWsUrl() {
   if (!normalized.endsWith('/ws')) {
     normalized = `${normalized}/ws`;
   }
-  return normalized;
+
+  try {
+    const parsed = new URL(normalized);
+    if ((parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') || !parsed.hostname) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function getStoredBackendUrl() {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(BACKEND_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function resolveExplicitWsUrl() {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('backend') || getStoredBackendUrl() || import.meta.env.VITE_WS_URL || '';
+  return normalizeWsUrl(raw);
 }
 
 function isStaticHosting() {
@@ -43,6 +76,8 @@ export function useScreener() {
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [backendUrl, setBackendUrlState] = useState(() => resolveExplicitWsUrl() || '');
+  const [isSyncingFeed, setIsSyncingFeed] = useState(false);
 
   const wsRef = useRef(null);
   const modeRef = useRef('live');
@@ -53,6 +88,7 @@ export function useScreener() {
   const hasConnectedOnceRef = useRef(false);
   const snapshotCacheRef = useRef({});
   const fetchAbortRef = useRef(null);
+  const lastMetaCheckRef = useRef(0);
 
   filtersRef.current = filters;
 
@@ -62,7 +98,7 @@ export function useScreener() {
   }, []);
 
   const loadSnapshot = useCallback(
-    async (market, { force = false } = {}) => {
+    async (market, { force = false, silent = false } = {}) => {
       const cacheKey = market.toUpperCase();
       const cached = snapshotCacheRef.current[cacheKey];
 
@@ -88,8 +124,11 @@ export function useScreener() {
       const controller = new AbortController();
       fetchAbortRef.current = controller;
 
-      setStatus('scanning');
-      setProgress(0.35);
+      if (!silent) {
+        setStatus('scanning');
+        setProgress(0.35);
+      }
+      setIsSyncingFeed(true);
       setErrorMsg('');
 
       try {
@@ -127,18 +166,52 @@ export function useScreener() {
           return false;
         }
         console.error('Failed to load snapshot:', err);
-        setStatus('error');
-        setErrorMsg('Failed to load market snapshot. Please try refreshing.');
+        if (!silent) {
+          setStatus('error');
+          setErrorMsg('Failed to load market snapshot. Please try refreshing.');
+        }
         return false;
+      } finally {
+        setIsSyncingFeed(false);
       }
     },
     [computeSnapshotResults],
   );
 
+  const checkForSnapshotUpdate = useCallback(
+    async ({ forceFetch = false } = {}) => {
+      if (modeRef.current !== 'snapshot') return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      const now = Date.now();
+      if (!forceFetch && now - lastMetaCheckRef.current < 15_000) return;
+      lastMetaCheckRef.current = now;
+
+      const marketKey = filtersRef.current.market.toUpperCase();
+      const currentGeneratedAt = snapshotCacheRef.current[marketKey]?.generated_at;
+
+      try {
+        const resp = await fetch(`./data/meta.json?t=${now}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const meta = await resp.json();
+        const remoteGeneratedAt = meta?.[marketKey]?.generated_at;
+
+        if (!remoteGeneratedAt) return;
+        if (!currentGeneratedAt || remoteGeneratedAt !== currentGeneratedAt) {
+          await loadSnapshot(marketKey, { force: true, silent: Boolean(currentGeneratedAt) });
+        }
+      } catch {
+        // Silent background poll failure; keep existing snapshot intact
+      }
+    },
+    [loadSnapshot],
+  );
+
   const connect = useCallback(() => {
     const explicitUrl = resolveExplicitWsUrl();
+    setBackendUrlState(explicitUrl || '');
 
-    // When hosted on GitHub Pages without an explicit backend URL, use GitHub Actions snapshots directly
+    // When hosted on GitHub Pages without an explicit backend URL, use auto-polling GitHub snapshots
     if (!explicitUrl && isStaticHosting()) {
       modeRef.current = 'snapshot';
       setMode('snapshot');
@@ -210,7 +283,7 @@ export function useScreener() {
       wsRef.current = null;
       if (intentionalCloseRef.current) return;
 
-      // If WebSocket never connected (e.g. static hosting), try snapshot fallback before retrying WS
+      // If WebSocket never connected (e.g. static hosting), fall back to snapshot mode unless explicit backend was requested
       if (!hasConnectedOnceRef.current && !explicitUrl) {
         const loaded = await loadSnapshot(filtersRef.current.market);
         if (loaded) {
@@ -219,7 +292,11 @@ export function useScreener() {
       }
 
       setStatus('error');
-      setErrorMsg('Connection lost. Reconnecting…');
+      setErrorMsg(
+        explicitUrl
+          ? 'Could not reach live backend. Retrying…'
+          : 'Connection lost. Reconnecting…',
+      );
 
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = setTimeout(() => {
@@ -248,6 +325,27 @@ export function useScreener() {
       }
     };
   }, [connect]);
+
+  // Auto-poll meta.json every 60s in snapshot mode & check immediately when returning to tab
+  useEffect(() => {
+    if (mode !== 'snapshot') return undefined;
+
+    const intervalId = window.setInterval(() => {
+      checkForSnapshotUpdate();
+    }, SNAPSHOT_POLL_INTERVAL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkForSnapshotUpdate();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [mode, checkForSnapshotUpdate]);
 
   const updateFilters = useCallback(
     (newFilters) => {
@@ -293,6 +391,49 @@ export function useScreener() {
     }
   }, [loadSnapshot]);
 
+  const configureBackend = useCallback(
+    (rawUrl) => {
+      const normalized = rawUrl ? normalizeWsUrl(rawUrl) : '';
+      if (rawUrl && !normalized) {
+        return { ok: false, error: 'Enter a valid ws:// or wss:// URL.' };
+      }
+
+      try {
+        if (normalized) {
+          window.localStorage.setItem(BACKEND_STORAGE_KEY, normalized);
+        } else {
+          window.localStorage.removeItem(BACKEND_STORAGE_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      // Remove ?backend= query param if clearing so it does not re-override
+      if (!normalized && typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('backend')) {
+          url.searchParams.delete('backend');
+          window.history.replaceState({}, '', url.toString());
+        }
+      }
+
+      clearTimeout(reconnectTimeoutRef.current);
+      if (wsRef.current) {
+        intentionalCloseRef.current = true;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      intentionalCloseRef.current = false;
+      hasConnectedOnceRef.current = false;
+      reconnectDelayRef.current = 1000;
+      setResults([]);
+      setStats({ total_scanned: 0, total_universe: 0 });
+      connect();
+      return { ok: true };
+    },
+    [connect],
+  );
+
   return {
     mode,
     status,
@@ -302,7 +443,10 @@ export function useScreener() {
     filters,
     errorMsg,
     lastUpdated,
+    backendUrl,
+    isSyncingFeed,
     updateFilters,
     refreshSnapshot,
+    configureBackend,
   };
 }
